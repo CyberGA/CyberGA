@@ -163,6 +163,45 @@ def streaks(days):
 token = os.environ.get('GH_TOKEN')
 DEMO = not token
 days, repos, langs = sample() if DEMO else fetch(token)
+
+
+def gql(q):
+    req = urllib.request.Request('https://api.github.com/graphql', json.dumps({'query': q}).encode(),
+                                 {'Authorization': f'bearer {token}', 'User-Agent': 'profile-readme'})
+    return json.load(urllib.request.urlopen(req))['data']['user']
+
+
+def fetch_years():
+    # GitHub only answers one year at a time, so ask for every year since the account was made in one query
+    start = int(gql('{user(login:"%s"){createdAt}}' % LOGIN)['createdAt'][:4])
+    now = dt.date.today().year
+    parts = ' '.join(f'y{y}:contributionsCollection(from:"{y}-01-01T00:00:00Z",to:"{y}-12-31T23:59:59Z")'
+                     f'{{contributionCalendar{{totalContributions weeks{{contributionDays{{date contributionCount}}}}}}}}'
+                     for y in range(start, now + 1))
+    u = gql('{user(login:"%s"){%s}}' % (LOGIN, parts))
+    out = {}
+    for y in range(start, now + 1):
+        cal = u[f'y{y}']['contributionCalendar']
+        ds = [(dt.date.fromisoformat(d['date']), d['contributionCount']) for w in cal['weeks'] for d in w['contributionDays']]
+        out[y] = (cal['totalContributions'], [t for t in ds if t[0].year == y])
+    return out
+
+
+def sample_years():
+    rnd = random.Random(3)
+    out, today_ = {}, dt.date.today()
+    for y in range(2019, today_.year + 1):
+        act = rnd.uniform(.25, .75)
+        ds, d = [], dt.date(y, 1, 1)
+        while d.year == y and d <= today_:
+            ds.append((d, rnd.choice([1, 2, 3, 4, 6, 9, 14]) if rnd.random() < act else 0))
+            d += dt.timedelta(days=1)
+        out[y] = (sum(n for _, n in ds), ds)
+    return out
+
+
+ycal = sample_years() if DEMO else fetch_years()
+years = [(y, ycal[y][0]) for y in sorted(ycal)]
 total = sum(c for _, c in days)
 cur, longest = streaks(days)
 
@@ -256,7 +295,7 @@ save('stats', HEAD.format(w=1200, h=428, a=f'On GitHub: {tiles[0][0]} contributi
 <g class="fi" style="animation-delay:.9s">{''.join(legend)}</g>
 </svg>''')
 
-# ── Heatmap: the last 26 weeks, one numbered square per day ─────────────────────────────────────
+# ── Heatmap: the last 6 months shown, the 6 months before in a dropdown ─────────────────────────────────────
 weeks, wk = [], []
 for d, n in D:
     if (d.weekday() + 1) % 7 == 0 and wk:
@@ -264,33 +303,63 @@ for d, n in D:
         wk = []
     wk.append((d, n))
 weeks.append(wk)
-last = weeks[-26:]
+last = weeks[-53:]  # the last 12 months
 vals = sorted(n for w_ in last for _, n in w_ if n)
 cut = [vals[int(len(vals) * f)] for f in (.25, .5, .75)] if vals else [1, 2, 3]
 SH = [('#12394a', '#9fdcef'), ('#1b6276', TXT), ('#2f96b0', BG), (ACC, BG)]
 def shade(n):
     return ('#121a23', DIM) if not n else SH[sum(n > c for c in cut)]
-cells, labels, seen = [], [], set()
-for ci, w_ in enumerate(last):
-    x = 48 + ci * 42.4
-    for d, n in w_:
-        if d.month not in seen and (d.day <= 7 or ci == 0):
-            seen.add(d.month)
-            labels.append(f'<text x="{x:.1f}" y="112" class="m" font-size="14" fill="{MUTED}">{d.strftime("%b")}</text>')
-        y = 128 + ((d.weekday() + 1) % 7) * 42.4
-        bg, fg = shade(n)
-        num = (f'<text x="{x+19:.1f}" y="{y+24:.1f}" class="m" font-size="{12 if n < 100 else 11}" font-weight="600" fill="{fg}" '
-               f'text-anchor="middle">{n}</text>') if n else ''
-        cells.append(f'<g class="pop" style="animation-delay:{ci*.025:.3f}s"><rect x="{x:.1f}" y="{y:.1f}" width="38" height="38" rx="7" fill="{bg}"><title>{n} on {d}</title></rect>{num}</g>')
-six = sum(n for w_ in last for _, n in w_)
-lg = ''.join(f'<rect x="{1000 + k*22}" y="453" width="16" height="16" rx="4" fill="{c}"/>' for k, c in enumerate(['#121a23'] + [c for c, _ in SH]))
-save('heatmap', HEAD.format(w=1200, h=490, a=f'{fmt(six)} contributions in the last 6 months, shown per day.',
-     css='.pop{transform-box:fill-box;transform-origin:center;animation:pop .45s cubic-bezier(.34,1.56,.64,1) both}@keyframes pop{from{opacity:0;transform:scale(.4)}}')
-     + card(1200, 490) + stamp(1200, DEMO) + title(48, 72, f'<tspan fill="{ACC}">{fmt(six)}</tspan><tspan font-size="22" font-weight="500" letter-spacing="0" dx="10">contributions in the last 6 months</tspan>') + f'''
-{''.join(labels)}{''.join(cells)}
-<text x="48" y="466" class="m" font-size="14" fill="{DIM}">contributions per day</text>
-<text x="990" y="466" class="m" font-size="14" fill="{DIM}" text-anchor="end">less</text>{lg}<text x="1112" y="466" class="m" font-size="14" fill="{DIM}">more</text>
-</svg>''')
+
+
+def half_heatmap(name, part, head, facts, alt):
+    # one card of about six months, one numbered square per day (same shades for both halves)
+    cells, labels, seen = [], [], set()
+    for ci, w_ in enumerate(part):
+        x = 48 + ci * 39.2
+        for d, n in w_:
+            row = (d.weekday() + 1) % 7
+            if (d.year, d.month) not in seen and (d.day <= 7 or ci == 0):
+                seen.add((d.year, d.month))
+                labels.append(f'<text x="{x:.1f}" y="144" class="m" font-size="14" fill="{MUTED}">{d.strftime("%b")}</text>')
+            y = 156 + row * 42
+            bg, fg = shade(n)
+            num = (f'<text x="{x+17.5:.1f}" y="{y+23:.1f}" class="m" font-size="{12 if n < 100 else 11}" font-weight="600" fill="{fg}" '
+                   f'text-anchor="middle">{n}</text>') if n else ''
+            cells.append(f'<g class="pop" style="animation-delay:{ci*.025:.2f}s"><rect x="{x:.1f}" y="{y:.1f}" width="35" height="36" rx="7" fill="{bg}">'
+                         f'<title>{n} on {d}</title></rect>{num}</g>')
+    fx, fs = 48, []
+    for n, label in facts:
+        fs.append(f'<text x="{fx}" y="104" class="m" font-size="15" fill="{MUTED}"><tspan fill="{TXT}" font-weight="700">{n}</tspan> {label}</text>')
+        fx += int((len(n) + len(label) + 1) * 9 + 40)
+    lg = ''.join(f'<rect x="{1000 + k*22}" y="481" width="16" height="16" rx="4" fill="{c}"/>' for k, c in enumerate(['#121a23'] + [c for c, _ in SH]))
+    save(name, HEAD.format(w=1200, h=520, a=alt,
+         css='.pop{transform-box:fill-box;transform-origin:center;animation:pop .45s cubic-bezier(.34,1.56,.64,1) both}@keyframes pop{from{opacity:0;transform:scale(.4)}}')
+         + card(1200, 520) + stamp(1200, DEMO) + title(48, 64, head)
+         + ''.join(fs) + ''.join(labels) + ''.join(cells)
+         + f'<text x="48" y="494" class="m" font-size="14" fill="{DIM}">contributions per day</text>'
+         + f'<text x="990" y="494" class="m" font-size="14" fill="{DIM}" text-anchor="end">less</text>{lg}'
+         + f'<text x="1112" y="494" class="m" font-size="14" fill="{DIM}">more</text></svg>')
+
+
+early, recent = last[:-26], last[-26:]
+def span(part):
+    a, b = part[0][0][0], part[-1][-1][0]
+    return f'{a.strftime("%b %Y")} – {b.strftime("%b %Y")}' if a.year != b.year else f'{a.strftime("%b")} – {b.strftime("%b %Y")}'
+twelve = sum(n for w_ in last for _, n in w_)
+six = sum(n for w_ in recent for _, n in w_)
+early_n = twelve - six
+act6 = sum(1 for w_ in recent for _, n in w_ if n)
+act_e = sum(1 for w_ in early for _, n in w_ if n)
+half_heatmap('heatmap', recent,
+             f'<tspan fill="{ACC}">{fmt(six)}</tspan><tspan font-size="22" font-weight="500" letter-spacing="0" dx="10">contributions in the last 6 months</tspan>',
+             [(fmt(twelve), 'in the last 12 months'), (fmt(act6), 'active days'), (f'{six / max(act6, 1):.1f}', 'per active day')],
+             f'{fmt(six)} contributions in the last 6 months, shown per day.')
+half_heatmap('heatmap-earlier', early,
+             f'<tspan fill="{ACC}">{fmt(early_n)}</tspan><tspan font-size="22" font-weight="500" letter-spacing="0" dx="10">contributions · {span(early)}</tspan>',
+             [(fmt(act_e), 'active days'), (f'{early_n / max(act_e, 1):.1f}', 'per active day')],
+             f'{fmt(early_n)} contributions from {span(early)}, shown per day.')
+EARLIER = (f'<div align="right"><details><summary><b>The 6 months before</b> · {span(early)} · {fmt(early_n)} contributions</summary><br>'
+           f'<img src="img/heatmap-earlier.svg" width="100%" alt="{fmt(early_n)} contributions from {span(early)}, per day"></details></div>')
 
 # ── Months: the last 12 months as bars, best month in cyan ──────────────────────────────────────
 keys = sorted(months)[-12:]
@@ -312,6 +381,97 @@ save('months', HEAD.format(w=1200, h=370, a=f'Contributions per month over the l
 <line x1="48" y1="300.5" x2="1152" y2="300.5" stroke="{BORDER}"/>
 {''.join(bars)}
 </svg>''')
+
+# ── Years: every year since the account was made ────────────────────────────────────────────────
+alltime = sum(n for _, n in years)
+by, bn = max(years, key=lambda t: t[1])
+peak = max(n for _, n in years) or 1
+slot = min(150, 1104 / len(years))
+bw = min(84, slot * .72)
+ox = 48 + (1104 - slot * len(years)) / 2
+ybars = []
+for i, (yr, n) in enumerate(years):
+    h = max(3, 190 * n / peak)
+    cx, y = ox + i * slot + slot / 2, 300 - h
+    hot = yr == by
+    ybars.append(f'''<rect x="{cx - bw/2:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{h:.1f}" rx="6" fill="{ACC if hot else '#1c2733'}" class="bar" style="animation-delay:{.1 + i*.07:.2f}s"/>
+<text x="{cx:.1f}" y="{y-10:.1f}" class="m up" font-size="14" font-weight="600" fill="{ACC if hot else TXT}" text-anchor="middle" style="animation-delay:{.5 + i*.07:.2f}s">{fmt(n)}</text>
+<text x="{cx:.1f}" y="326" class="m" font-size="14" fill="{MUTED}" text-anchor="middle">{yr}</text>'''
+                 + (f'<text x="{cx:.1f}" y="346" class="m" font-size="12" fill="{DIM}" text-anchor="middle">so far</text>' if yr == today.year else ''))
+save('years', HEAD.format(w=1200, h=370, a=f'{fmt(alltime)} contributions since {years[0][0]}. Per year: ' + ', '.join(f'{y}: {n}' for y, n in years) + '.',
+     css='.bar{transform-box:fill-box;transform-origin:bottom;animation:gr .9s cubic-bezier(.2,.8,.2,1) both}@keyframes gr{from{transform:scaleY(0)}}')
+     + card(1200, 370) + stamp(1200, DEMO) + title(48, 72, f'<tspan fill="{ACC}">{fmt(alltime)}</tspan><tspan font-size="22" font-weight="500" letter-spacing="0" dx="10">contributions since I joined in {years[0][0]}</tspan>') + f'''
+<line x1="48" y1="300.5" x2="1152" y2="300.5" stroke="{BORDER}"/>
+{''.join(ybars)}
+</svg>''')
+
+# ── One full-year heatmap per year, opened from a row of years in the README ────────────────────
+def year_heatmap(yr, tot, ds):
+    vals = sorted(n for _, n in ds if n)
+    cut = [vals[int(len(vals) * f)] for f in (.25, .5, .75)] if vals else [1, 2, 3]
+    shade = lambda n: ('#121a23', DIM) if not n else SH[sum(n > c for c in cut)]
+    cells, labels = [], []
+    for half, oy, base in ((0, 156, dt.date(yr, 1, 1)), (1, 486, dt.date(yr, 7, 1))):
+        boff = (base.weekday() + 1) % 7  # weeks start on Sunday, like GitHub's own graph
+        seen = set()
+        for d, n in ds:
+            if (d.month > 6) != bool(half):
+                continue
+            col = ((d - base).days + boff) // 7
+            row = (d.weekday() + 1) % 7
+            x, y = 48 + col * 39.2, oy + row * 42
+            if d.month not in seen:
+                seen.add(d.month)
+                lx = x if (row == 0 or col == 0) else x + 39.2
+                labels.append(f'<text x="{lx:.1f}" y="{oy-12}" class="m" font-size="14" fill="{MUTED}">{d.strftime("%b")}</text>')
+            bg, fg = shade(n)
+            num = (f'<text x="{x+17.5:.1f}" y="{y+23:.1f}" class="m" font-size="{12 if n < 100 else 11}" font-weight="600" fill="{fg}" '
+                   f'text-anchor="middle">{n}</text>') if n else ''
+            cells.append(f'<g class="pop" style="animation-delay:{col*.02 + half*.3:.2f}s"><rect x="{x:.1f}" y="{y:.1f}" width="35" height="36" rx="7" fill="{bg}">'
+                         f'<title>{n} on {d}</title></rect>{num}</g>')
+    active = sum(1 for _, n in ds if n)
+    bdd, bdn = max(ds, key=lambda t: t[1]) if ds else (dt.date(yr, 1, 1), 0)
+    mo = defaultdict(int)
+    for d, n in ds:
+        mo[d.month] += n
+    bm = max(mo, key=mo.get) if mo else 1
+    facts = [(fmt(active), 'active days'), (fmt(bdn), f'best day, {bdd.day} {bdd.strftime("%b")}'),
+             (fmt(mo.get(bm, 0)), f'best month, {dt.date(yr, bm, 1).strftime("%B")}')]
+    fx, fs = 48, []
+    for n, label in facts:
+        fs.append(f'<text x="{fx}" y="104" class="m" font-size="15" fill="{MUTED}"><tspan fill="{TXT}" font-weight="700">{n}</tspan> {label}</text>')
+        fx += int((len(n) + len(label) + 1) * 9 + 40)
+    lg = ''.join(f'<rect x="{1000 + k*22}" y="797" width="16" height="16" rx="4" fill="{c}"/>' for k, c in enumerate(['#121a23'] + [c for c, _ in SH]))
+    so_far = ' so far' if yr == today.year else ''
+    body = (''.join(fs) + ''.join(labels) + ''.join(cells)
+            + f'<text x="48" y="810" class="m" font-size="14" fill="{DIM}">contributions per day</text>'
+            + f'<text x="990" y="810" class="m" font-size="14" fill="{DIM}" text-anchor="end">less</text>{lg}'
+            + f'<text x="1112" y="810" class="m" font-size="14" fill="{DIM}">more</text></svg>')
+    save(f'year-{yr}', HEAD.format(w=1200, h=836, a=f'{fmt(tot)} contributions in {yr}{so_far}, shown per day.',
+         css='.pop{transform-box:fill-box;transform-origin:center;animation:pop .45s cubic-bezier(.34,1.56,.64,1) both}@keyframes pop{from{opacity:0;transform:scale(.4)}}')
+         + card(1200, 836) + stamp(1200, DEMO)
+         + title(48, 64, f'{yr} <tspan fill="{DIM}" font-weight="400">·</tspan> <tspan fill="{ACC}">{fmt(tot)}</tspan>'
+                         f'<tspan font-size="22" font-weight="500" letter-spacing="0" dx="10">contributions{so_far}</tspan>')
+         + body)
+
+
+for yr in sorted(ycal):
+    year_heatmap(yr, *ycal[yr])
+for old in os.listdir('img'):  # drop pictures of years that no longer exist
+    if old.startswith('year-') and old[5:9].isdigit() and int(old[5:9]) not in ycal:
+        os.remove(os.path.join('img', old))
+
+# the clickable row of years in the README, newest first, rewritten between the two markers
+rows = '\n'.join(f'<details><summary><b>{yr}</b> · {fmt(ycal[yr][0])} contributions{" so far" if yr == today.year else ""}</summary><br>'
+                 f'<img src="img/year-{yr}.svg" width="100%" alt="{fmt(ycal[yr][0])} contributions in {yr}, per day"></details>'
+                 for yr in sorted(ycal, reverse=True))
+rows = (f'<div align="right"><details><summary><b>See every year since {min(ycal)}</b></summary>\n<div align="left">\n<blockquote>\n\n' + rows + '\n\n</blockquote>\n</div>\n</details></div>')
+readme = open('README.md').read()
+for key, content in (('earlier', EARLIER), ('years', rows)):  # rewrite the text between each pair of markers
+    A, B = f'<!-- {key}:start -->', f'<!-- {key}:end -->'
+    if A in readme and B in readme:
+        readme = readme[:readme.index(A) + len(A)] + '\n' + content + '\n' + readme[readme.index(B):]
+open('README.md', 'w').write(readme)
 
 # ── Stack ───────────────────────────────────────────────────────────────────────────────────────
 rows, y = [], 108
