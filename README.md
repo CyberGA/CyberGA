@@ -9,7 +9,7 @@
 <img src="img/stats.svg" width="100%" alt="My GitHub numbers">
 
 <!-- earlier:start -->
-<div align="right"><details><summary><b>The 6 months before</b> · Dec 2025 – Jun 2026 · 720 contributions</summary><br><img src="img/heatmap-earlier.svg" width="100%" alt="720 contributions from Dec 2025 – Jun 2026, per day"></details></div>
+<div align="right"><details><summary><b>The 6 months before</b> · Dec 2025 – Jun 2026 · 725 contributions</summary><br><img src="img/heatmap-earlier.svg" width="100%" alt="725 contributions from Dec 2025 – Jun 2026, per day"></details></div>
 <!-- earlier:end -->
 
 <img src="img/heatmap.svg" width="100%" alt="Contributions per day, last 6 months">
